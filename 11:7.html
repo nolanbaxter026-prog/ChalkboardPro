@@ -1695,7 +1695,7 @@ function leaveDesigner(doSave){
 /* ---------- voice / typed commands ---------- */
 const NUMW = {zero:0, one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12, fifteen:15, twenty:20};
 const ROUTE_ALIAS = [['post corner','postcorner'],['corner post','cornerpost'],['out and up','outup'],['slant and go','sluggo'],['sluggo','sluggo'],['hitch and go','hitchgo'],['go route','go'],['fly','go'],['streak','go'],['vertical','go'],['fade','fade'],['slant','slant'],['hitch','hitch'],['stop route','hitch'],['curl','curl'],['comeback','comeback'],['dig','dig'],['in route','dig'],['post','post'],['corner','corner'],['flag','corner'],['seam','seam'],['drag','drag'],['shallow','drag'],['deep cross','over'],['over route','over'],['whip','whip'],['stick','stick'],['sail','sail'],['flat','flat'],['swing','swing'],['wheel','wheel'],['angle','angle'],['texas','texas'],['screen','screen'],['check release','check'],['check','check'],['pass block','block'],['block','block'],['out route','out'],['out','out'],['go','go']];
-const cmdNorm = t => String(t || '').toLowerCase().replace(/[,.!?]/g, ' ').replace(/-/g, ' ').replace(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\b/g, m => NUMW[m]).replace(/\s+/g, ' ').trim();
+const cmdNorm = t => String(t || '').toLowerCase().replace(/[,.!?]/g, ' ').replace(/-/g, ' ').replace(/\b(l t|lt|el tee)\b/g, 'left tackle').replace(/\b(r t|rt)\b/g, 'right tackle').replace(/\b(l g|lg)\b/g, 'left guard').replace(/\b(r g|rg)\b/g, 'right guard').replace(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\b/g, m => NUMW[m]).replace(/\s+/g, ' ').trim();
 function findOffense(t){
   const os = ed.players, by = f => os.filter(f);
   const side = /\bleft\b/.test(t) ? -1 : /\bright\b/.test(t) ? 1 : 0;
@@ -1712,11 +1712,53 @@ function findOffense(t){
   if (/\b(tight end|te)\b/.test(t)) return os.find(p => /^(TE|Y)$/.test(p.label)) || os.find(p => p.role === 'TE');
   if (/\bslot\b/.test(t)) return pickSide(by(p => p.label === 'S' || p.label === 'H'));
   if ((m = t.match(/\b([xzyhs])\b/))) return pickSide(by(p => p.label.toLowerCase() === m[1]));
-  if (/\b(receiver|wideout)\b/.test(t)) return pickSide(by(p => p.role === 'WR'));
+  if (/\b(receiver|wideout|wr)\b/.test(t)) return pickSide(by(p => p.role === 'WR'));
   const so = selObj(); return so && ed.sel.side === 'o' ? so : null;
 }
 const DEF_NAMES = {mike:'M', will:'W', sam:'S', nose:'NT', corner:'CB', cornerback:'CB', nickel:'NB', 'free safety':'FS', 'strong safety':'SS', safety:'FS', end:'DE', tackle:'DT', linebacker:'LB'};
 function findDefender(t){ const keys = Object.keys(DEF_NAMES).sort((a, b) => b.length - a.length); for (const k of keys){ if (new RegExp('\\b' + k + '\\b').test(t)){ const lab = DEF_NAMES[k], list = ed.defense.filter(d => d.label === lab); const side = /\bleft\b/.test(t) ? -1 : /\bright\b/.test(t) ? 1 : 0; return (side ? list.filter(d => side < 0 ? d.x < 180 : d.x >= 180)[0] : null) || list[0] || null; } } return null; }
+const YARDS_RE = /(\d+(?:\.\d+)?) (?:yards?|yds?) (outside|inside|behind|off|away)? ?(?:of |from )?(?:the )?(left|right)? ?(tackle|guard|center|quarterback|qb|tight end|running back|ball)\b/;
+function placeRel(sub, m){
+  const yd = +m[1], dir = m[2] || 'outside', sideW = m[3], word = m[4];
+  const REF = {tackle:p => /^(LT|RT)$/.test(p.label), guard:p => /^(LG|RG)$/.test(p.label), center:p => p.label === 'C', quarterback:p => p.label === 'QB', qb:p => p.label === 'QB', 'tight end':p => /^(TE|Y)$/.test(p.label), 'running back':p => p.role === 'RB'};
+  const ref = word === 'ball' ? {x:180, y:LOS, label:'the ball'} : ed.players.filter(p => p !== sub && REF[word](p)).sort((a, b) => Math.abs(a.x - (sideW === 'left' ? 0 : sideW === 'right' ? 360 : sub.x)) - Math.abs(b.x - (sideW === 'left' ? 0 : sideW === 'right' ? 360 : sub.x)))[0];
+  if (!ref) return {err:'I could not find a ' + word + ' on the field.'};
+  const sd = sideW ? (sideW === 'left' ? -1 : 1) : (ref.x < 180 ? -1 : 1), dx = (dir === 'inside' ? -sd : sd) * yd * PX, ox = sub.x, oy = sub.y;
+  if (dir === 'behind'){ sub.x = cx(ref.x); sub.y = cy(ref.y + yd * PX); } else sub.x = cx(ref.x + dx);
+  const ddx = sub.x - ox, ddy = sub.y - oy; if (sub.route) sub.route.pts.forEach(q => { q.x += ddx; q.y += ddy; });
+  return {msg:'placed ' + yd + ' yards ' + dir + ' ' + (ref.label || 'the ' + word)};
+}
+function lev(a, b){
+  const m = a.length, n = b.length, d = []; for (let i = 0; i <= m; i++){ d[i] = [i]; } for (let j = 1; j <= n; j++) d[0][j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[m][n];
+}
+function routeCands(){
+  return ROUTES.map(r => [cmdNorm(routeName(r[0]).split(' / ')[0]), 'b:' + r[0], routeName(r[0]).split(' / ')[0]]).concat(ROUTE_ALIAS.map(a => [a[0], 'b:' + a[1], a[0]]), db.routes.map(c => [cmdNorm(c.name), 'c:' + c.id, c.name])).filter(x => x[0]).sort((a, b) => b[0].length - a[0].length);
+}
+function findRouteName(t){
+  const cands = routeCands();
+  for (const n of cands){ if (new RegExp('\\b' + n[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(t)) return {key:n[1], name:n[2], phrase:n[0], custom:n[1][0] === 'c'}; }
+  const words = t.split(' '); let best = null;
+  for (const n of cands){
+    const L = n[0].length; if (L < 5) continue; const nw = n[0].split(' ').length, lim = L >= 8 ? 2 : 1;
+    for (let i = 0; i + nw <= words.length; i++){ const ph = words.slice(i, i + nw).join(' '), dd = lev(ph, n[0]); if (dd <= lim && (!best || dd < best.d || (dd === best.d && L > best.L))) best = {key:n[1], name:n[2], phrase:ph, d:dd, L:L, custom:n[1][0] === 'c'}; }
+  }
+  return best;
+}
+function voiceCompound(t){
+  let rest = t; const ym = rest.match(YARDS_RE); if (ym) rest = rest.replace(ym[0], ' ');
+  const bm = rest.match(/\b(on|off) the ball\b/); if (bm) rest = rest.replace(bm[0], ' ');
+  const rt = findRouteName(rest);
+  if ((ym ? 1 : 0) + (bm ? 1 : 0) + (rt ? 1 : 0) < 2) return null;
+  const who = findOffense(rt ? rest.replace(rt.phrase, ' ') : rest) || (ed.sel && ed.sel.side === 'o' ? selObj() : null);
+  if (!who) return 'Which player? Try "X receiver 5 yards from left tackle off the ball run a post".';
+  pushHist(); const msg = [];
+  if (ym){ const r = placeRel(who, ym); if (r.err) return r.err; msg.push(r.msg); }
+  if (bm){ applyBall(who, 'o', bm[1] === 'on'); msg.push(bm[1] + ' the ball'); }
+  if (rt){ ed.sel = {side:'o', id:who.id}; stamp(rt.key); renderInspector(); msg.push(rt.name + ' route'); }
+  syncEditor(); return who.label + ': ' + msg.join(', ');
+}
 function runCommand(raw){
   const t = cmdNorm(raw); if (!t) return 'Say or type a command, like "slot run a dig" or "undo".';
   if (v.tab !== 'design') return 'Open the Designer first.';
@@ -1747,17 +1789,12 @@ function runCommand(raw){
     return 'Set ' + msg.join(' and ');
   }
   if (has(/\bblitz\b/)){ const d = findDefender(t); if (!d) return 'Which defender should blitz? Try "blitz the mike".'; pushHist(); d.isBlitz = !has(/\b(cancel|stop|no)\b/); if (d.isBlitz){ d.zone = 'none'; d.zoneColor = ZONE_COL.none; } renderInspector(); syncEditor(); return d.label + (d.isBlitz ? ' blitzing' : ' no longer blitzing'); }
-  if ((m = t.match(/\b(on|off) the ball\b/))){ const who = findOffense(t) || findDefender(t); if (!who) return 'Which player? Try "slot off the ball".'; const side = ed.players.indexOf(who) > -1 ? 'o' : 'd'; applyBall(who, side, m[1] === 'on'); return who.label + ' ' + m[1] + ' the ball'; }
-  if ((m = t.match(/(\d+(?:\.\d+)?) (?:yards?|yds?) (outside|inside|behind|off|away)? ?(?:of |from )?(?:the )?(left|right)? ?(tackle|guard|center|quarterback|qb|tight end|running back|ball)\b/))){
-    const yd = +m[1], dir = m[2] || 'outside', sideW = m[3], word = m[4], before = t.slice(0, t.indexOf(m[0]));
-    const sub = findOffense(before) || (ed.sel && ed.sel.side === 'o' ? selObj() : null); if (!sub) return 'Which player should move? Try "put the slot 7 yards from the left tackle".';
-    const REF = {tackle:p => /^(LT|RT)$/.test(p.label), guard:p => /^(LG|RG)$/.test(p.label), center:p => p.label === 'C', quarterback:p => p.label === 'QB', qb:p => p.label === 'QB', 'tight end':p => /^(TE|Y)$/.test(p.label), 'running back':p => p.role === 'RB'};
-    const ref = word === 'ball' ? {x:180, y:LOS, label:'the ball'} : ed.players.filter(p => p !== sub && REF[word](p)).sort((a, b) => Math.abs(a.x - (sideW === 'left' ? 0 : sideW === 'right' ? 360 : sub.x)) - Math.abs(b.x - (sideW === 'left' ? 0 : sideW === 'right' ? 360 : sub.x)))[0];
-    if (!ref) return 'I could not find a ' + word + ' on the field.';
-    pushHist(); const sd = sideW ? (sideW === 'left' ? -1 : 1) : (ref.x < 180 ? -1 : 1), dx = (dir === 'inside' ? -sd : sd) * yd * PX, ox = sub.x, oy = sub.y;
-    if (dir === 'behind'){ sub.x = cx(ref.x); sub.y = cy(ref.y + yd * PX); } else sub.x = cx(ref.x + dx);
-    const ddx = sub.x - ox, ddy = sub.y - oy; if (sub.route) sub.route.pts.forEach(q => { q.x += ddx; q.y += ddy; });
-    syncEditor(); return sub.label + ' placed ' + yd + ' yards ' + dir + ' ' + (ref.label || 'the ' + word);
+  { const cm = voiceCompound(t); if (cm) return cm; }
+  if (!YARDS_RE.test(t) && (m = t.match(/\b(on|off) the ball\b/))){ const who = findOffense(t) || findDefender(t); if (!who) return 'Which player? Try "slot off the ball".'; const side = ed.players.indexOf(who) > -1 ? 'o' : 'd'; applyBall(who, side, m[1] === 'on'); return who.label + ' ' + m[1] + ' the ball'; }
+  if ((m = t.match(YARDS_RE))){
+    const before = t.slice(0, t.indexOf(m[0])), sub = findOffense(before) || (ed.sel && ed.sel.side === 'o' ? selObj() : null);
+    if (!sub) return 'Which player should move? Try "put the slot 7 yards from the left tackle".';
+    pushHist(); const r = placeRel(sub, m); if (r.err) return r.err; syncEditor(); return sub.label + ' ' + r.msg;
   }
   if ((m = t.match(/\b(i form|spread|trips right|trips|pro set|10|11|12|13|21|22) ?(formation|personnel)?\b/)) && has(/\b(formation|personnel|set|line up|lineup|form)\b|^(i form|spread|trips|pro set)/)){
     const k = m[1]; const map = {'i form':'f:I-Form', spread:'f:Spread 2x2', 'trips right':'f:Trips Right', trips:'f:Trips Right', 'pro set':'f:Pro Set'};
@@ -1765,15 +1802,9 @@ function runCommand(raw){
   }
   if (has(/\b(shorter|longer|flip) (the )?route\b/)){ const so = selObj(); if (!so || ed.sel.side !== 'o' || !so.route) return 'Select a player with a route first.'; routeOp(has(/shorter/) ? 'smaller' : has(/longer/) ? 'bigger' : 'flip'); return 'Route changed'; }
   if (has(/\b(delete|remove|clear|erase)\b.*\broute\b/)){ const who = findOffense(t.replace(/\b(delete|remove|clear|erase)\b/, ' ')); if (!who || !who.route) return 'Which player\'s route? Try "delete the X route".'; pushHist(); who.route = null; renderInspector(); syncEditor(); return 'Deleted ' + who.label + '\'s route'; }
-  // route stamp: "<player> run a <route>"
-  const custom = db.routes.map(c => [c.name.toLowerCase(), 'c:' + c.id]);
-  const names = ROUTES.map(r => [routeName(r[0]).toLowerCase().split(' / ')[0], 'b:' + r[0]]).concat(ROUTE_ALIAS.map(a => [a[0], 'b:' + a[1]]), custom).sort((a, b) => b[0].length - a[0].length);
-  for (const n of names){
-    if (new RegExp('\\b' + n[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(t)){
-      const who = findOffense(t.replace(n[0], ' ')); if (!who) return 'Which player? Try "the slot runs a dig".';
-      ed.sel = {side:'o', id:who.id}; stamp(n[1]); renderInspector(); return who.label + ': ' + n[0];
-    }
-  }
+  // route stamp: "<player> run a <route>" (built-in, nicknames and your saved routes)
+  { const rt = findRouteName(t);
+    if (rt){ const who = findOffense(t.replace(rt.phrase, ' ')); if (!who) return 'Which player? Try "the slot runs a dig".'; ed.sel = {side:'o', id:who.id}; stamp(rt.key); renderInspector(); return who.label + ': ' + rt.name; } }
   return 'I did not catch that. Try "X run a post", "slot off the ball", "4-3 cover 3", "blitz the mike", or "undo".';
 }
 function cmdOut(t){ const o = $('#cmdOut'); if (o) o.textContent = t; }
